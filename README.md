@@ -22,6 +22,9 @@ It creates a fresh user with that profile and returns `{"token": "..."}`. Send i
 MCP Inspector: run `npx @modelcontextprotocol/inspector`, choose Streamable HTTP, enter the `/mcp` address, and add the
 header `Authorization: Bearer <token>`.
 
+Tested against the live `/mcp` endpoint with MCP Inspector's command-line mode (`--cli`) on 25 December 2026: listing the
+8 tools, a blocked peanut dish, add to cart, preview, placing the order, and refusal of a reused confirmation id.
+
 Cursor (`.cursor/mcp.json`):
 
 ```json
