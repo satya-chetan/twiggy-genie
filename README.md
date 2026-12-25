@@ -152,4 +152,22 @@ Hinglish chat, and voice ordering in Chrome and Edge (the Speak button).
 
 ## Use of AI
 
-Claude was used to write much of the code, tests and documentation. EDIT THIS: say what you decided, changed and tested.
+I built this project with a lot of help from AI. This is how the work was split.
+
+### My own work
+
+- Set up the project structure and the development environment.
+- Created and configured the Neon Postgres database.
+- Deployed the app on Render, and tested it both locally and on the live website.
+- Found problems by using the app myself: `**` marks showing in replies, Hinglish answers to English messages, and "make
+  it two" being changed back to one because of the budget. I decided how Genie should behave in that last case: follow the
+  latest request, warn about the budget and let the user choose.
+- Reviewed and tested the relevant code, so that I understand how it works.
+
+### AI assistance
+
+- I used Claude to help design the project and to write most of the code, tests and documentation. That includes the code
+  fixes for the problems above, the evals and the analysis of their results.
+- I can explain the main components and how the application works.
+- Inside the app, Genie uses Google Gemini to understand messages and choose which tools to call. The diet, allergy and
+  confirmation rules are ordinary Python code, not AI.
