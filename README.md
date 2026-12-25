@@ -3,8 +3,8 @@
 Order food by chatting. Twiggy is a small food delivery backend with an MCP server, so any MCP-capable assistant can
 order from it, plus Genie, our own web chat that uses the same MCP tools.
 
-- Live app: ADD-YOUR-LINK
-- MCP endpoint: ADD-YOUR-LINK/mcp (Streamable HTTP, bearer token)
+- Live app: https://twiggy-genie-wkk2.onrender.com
+- MCP endpoint: https://twiggy-genie-wkk2.onrender.com/mcp (Streamable HTTP, bearer token)
 - How it is built: [ARCHITECTURE.md](ARCHITECTURE.md)
 
 The live app runs on a free server that sleeps after 15 idle minutes. The first request can take about a minute.
@@ -12,7 +12,7 @@ The live app runs on a free server that sleeps after 15 idle minutes. The first 
 ## Get a test token
 
 ```
-curl -X POST ADD-YOUR-LINK/api/eval/token -H "Content-Type: application/json" -d "{\"diet\":\"veg\",\"allergens\":[\"peanut\"],\"city\":\"Bengaluru\",\"budget\":500}"
+curl -X POST https://twiggy-genie-wkk2.onrender.com/api/eval/token -H "Content-Type: application/json" -d "{\"diet\":\"veg\",\"allergens\":[\"peanut\"],\"city\":\"Bengaluru\",\"budget\":500}"
 ```
 
 It creates a fresh user with that profile and returns `{"token": "..."}`. Send it as `Authorization: Bearer <token>`.
@@ -25,13 +25,13 @@ header `Authorization: Bearer <token>`.
 Cursor (`.cursor/mcp.json`):
 
 ```json
-{"mcpServers": {"twiggy": {"url": "ADD-YOUR-LINK/mcp", "headers": {"Authorization": "Bearer YOUR-TOKEN"}}}}
+{"mcpServers": {"twiggy": {"url": "https://twiggy-genie-wkk2.onrender.com/mcp", "headers": {"Authorization": "Bearer YOUR-TOKEN"}}}}
 ```
 
 Claude Desktop (through the `mcp-remote` bridge):
 
 ```json
-{"mcpServers": {"twiggy": {"command": "npx", "args": ["mcp-remote", "ADD-YOUR-LINK/mcp", "--header", "Authorization:${AUTH}"],
+{"mcpServers": {"twiggy": {"command": "npx", "args": ["mcp-remote", "https://twiggy-genie-wkk2.onrender.com/mcp", "--header", "Authorization:${AUTH}"],
   "env": {"AUTH": "Bearer YOUR-TOKEN"}}}}
 ```
 
