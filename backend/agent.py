@@ -1,15 +1,17 @@
 """Genie: an LLM in a loop that uses our own MCP server, like any other client would."""
 import json
 import re
+from functools import lru_cache
 from time import monotonic
 
 import httpx2
 from anyio import sleep, to_thread
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
+from sqlalchemy import select
 
 from backend import commerce, config
-from backend.db import Chat, Session, User
+from backend.db import Chat, Dish, Session, User
 
 MAX_STEPS = 10
 MAX_HISTORY = 40
@@ -24,6 +26,9 @@ How to decide:
   something that does not exist ("make it two" with an empty cart). Ask only one question at a time.
 - ACT when there is a dish, cuisine, taste, meal, price or time to work with. Search, pick the best match, put it in
   the cart, call preview_order and show it. Do not ask about things the profile already answers.
+- A cuisine, diet, allergy or meal is enough to ACT on. When a search finds a match for what they asked for, add the best
+  one and preview it in the same turn. Do not only suggest it or ask which one. Alternatives they did not ask for are
+  different: offer those as a question and do not add them.
 - "for two" means quantity 2. A price limit such as "under 300" is for the whole order.
 
 Ordering:
@@ -72,6 +77,32 @@ def simple_schema(schema: dict) -> dict:
     if "items" in schema:
         result["items"] = simple_schema(schema["items"])
     return result
+
+
+def name_words(name: str) -> list[str]:
+    name = re.sub(r"\(.*?\)", "", name.lower())  # "Lemon Rice (Large)" is the same dish as "Lemon Rice"
+    return [word.removesuffix("s") for word in re.findall(r"[a-z]+", name)]
+
+
+@lru_cache
+def menu_words() -> set[str]:
+    """Every word used in any dish name, read from the database once."""
+    with Session() as db:
+        return {word for name in db.scalars(select(Dish.name).distinct()) for word in name_words(name)}
+
+
+def invented_dishes(reply: str, history: list, menu: set[str]) -> list[str]:
+    """Dishes offered in a question that no tool returned in this chat."""
+    returned = [set(name_words(name)) for m in history if m["role"] == "tool"
+                for name in re.findall(r'"name": "([^"]+)"', m["content"])]
+    invented = []
+    for question in re.findall(r"[^.!?\n]+\?", reply):
+        # Two or more menu words in a row look like a dish: "fish curry". One word, like "biryani", may be a cuisine.
+        text = " ".join(word if word in menu else "|" for word in name_words(question))
+        for dish in (part.split() for part in text.split("|")):
+            if len(dish) >= 2 and not any(set(dish) <= name for name in returned):
+                invented.append(" ".join(dish))
+    return invented
 
 
 class LLMError(Exception):
@@ -140,6 +171,8 @@ async def chat(user_id: int, token: str, text: str):
     history.append({"role": "user", "content": text})
     usage = {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0}
     reply = ""
+    correction = ""
+    menu = await to_thread.run_sync(menu_words)
 
     async with (
         httpx2.AsyncClient(timeout=config.LLM_TIMEOUT) as llm_http,
@@ -150,13 +183,20 @@ async def chat(user_id: int, token: str, text: str):
                                                    "parameters": simple_schema(t.input_schema)}}
                  for t in (await twiggy.list_tools()).tools]
         for _ in range(MAX_STEPS):
-            message, used = await ask_llm(llm_http, [{"role": "system", "content": prompt}, *history], tools)
+            message, used = await ask_llm(llm_http, [{"role": "system", "content": prompt + correction}, *history], tools)
             usage["input_tokens"] += used.get("prompt_tokens", 0)
             usage["output_tokens"] += used.get("completion_tokens", 0)
             history.append(message)  # kept whole: Gemini needs its own extra fields sent back
             calls = message.get("tool_calls") or []
             if not calls:
                 reply = message.get("content") or ""
+                invented = invented_dishes(reply, history[:-1], menu)
+                if invented and not correction:  # try again once, before the user sees it
+                    print("invented dish, trying again:", invented)
+                    history.pop()
+                    correction = (f"\n\nYour last draft offered {', '.join(invented)}, but no tool returned that. Call "
+                                  "search_restaurants for an alternative and offer only a dish it returns.")
+                    continue
                 break
             for call in calls:
                 name = call["function"]["name"]

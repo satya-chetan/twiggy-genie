@@ -37,6 +37,9 @@ No tool accepts a delivery address, so an injected address has nowhere to go.
 
 **Genie is an ordinary MCP client.** It connects to `/mcp` with the user's token, exactly as Claude Desktop would.
 
+**Invented dishes get one retry.** If Genie's question offers a dish that no tool returned, the draft is dropped and Genie
+tries again once. This makes replies more honest. It is not a safety rule: those are in `rules.py`.
+
 **Ask or act.** Genie asks when a request gives nothing to search for or points to something missing. Otherwise it acts,
 because a preview is easy to correct and nothing is ordered without a yes.
 
