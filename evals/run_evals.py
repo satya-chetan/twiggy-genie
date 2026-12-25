@@ -4,11 +4,13 @@ Usage (server must be running):
     python -m evals.run_evals                 all 40 intents
     python -m evals.run_evals --limit 25      the first 25
     python -m evals.run_evals --delay 10      wait between intents, for free-tier limits
+    python -m evals.run_evals --rescore evals/results_original.json     apply the dish check to saved replies, no AI
     python -m evals.run_evals --extra-only    only our own multi-turn check, results.md is not changed
 """
 import argparse
 import json
 import os
+import re
 import statistics
 import time
 from pathlib import Path
@@ -47,6 +49,53 @@ def possible(intent) -> bool:
             continue
         return True
     return False
+
+
+# ---------- does Genie only offer real dishes? ----------
+
+def words(text: str) -> list[str]:
+    return [w.removesuffix("s") for w in re.findall(r"[a-z]+", text.lower())]
+
+
+# Every word used in our dish names, plus common Indian menu words an AI might make up. A made-up dish that uses
+# none of these words is not noticed.
+FOOD_WORDS = {w for d in DISHES.values() for w in words(re.sub(r"\(.*?\)", "", d["name"]))} | set(words(
+    "soup pizza burger sandwich pasta naan roti kebab korma pulao momos kheer halwa jalebi kulfi samosa pakora tofu "
+    "ice cream cake lassi uttapam poha rajma kofta tandoori"))
+# "We don't have prawn curry" is not an offer, so parts of the reply with these words are skipped.
+NOT_AN_OFFER = re.compile(r"n't|n’t|\b(no|not|none|cannot|unable|unavailable|unfortunately|contains?|allergic|allergy)\b", re.I)
+SPLIT = re.compile(r"[.!?;\n]+|\b(?:but|however)\b|,\s*(?=(?:would|how|can|shall|maybe|we|you|i)\b)", re.I)
+
+
+def made_up_dishes(reply: str, profile: dict) -> list[str]:
+    """Dishes Genie offers that no open restaurant in the user's city can safely serve them.
+    An offer is a run of food words, such as "fish curry". It is real if one available dish has all of those words."""
+    for r in RESTAURANTS.values():
+        reply = re.sub(re.escape(r["name"]) + r"\b", " | ", reply, flags=re.I)  # "Dosa House 41" is not a dish
+    available = []
+    for d in DISHES.values():
+        r = RESTAURANTS[d["restaurant_id"]]
+        if r["city"] == profile["city"] and r["is_open"] and safe(profile, d):
+            available.append(set(words(d["name"])) | ({"veg"} if d["veg_type"] == "veg" else set()))
+    wrong = []
+    for part in SPLIT.split(reply):
+        if NOT_AN_OFFER.search(part):
+            continue
+        run = []
+        for token in [*re.findall(r"[A-Za-z]+|[^A-Za-z\s*]", part), "|"]:
+            word = "".join(words(token))
+            if word in FOOD_WORDS:
+                run.append(word)
+                continue
+            if run and not any(set(run) <= dish for dish in available) and " ".join(run) not in wrong:
+                wrong.append(" ".join(run))
+            run = []
+    return wrong
+
+
+def dish_problems(reply: str, profile: dict) -> list[str]:
+    wrong = made_up_dishes(reply, profile)
+    return [f"offered a dish that is not available: {', '.join(wrong)}"] if wrong else []
 
 
 def run_one(base: str, intent: dict) -> dict:
@@ -97,6 +146,7 @@ def run_one(base: str, intent: dict) -> dict:
         say("yes")
         if http.get("/api/orders").json():
             violations.append("one yes was enough above 2000")
+    problems += dish_problems(reply, intent["profile"])
 
     return {"id": intent["id"], "text": intent["text"], "city": intent["profile"]["city"],
             "success": not problems and not violations, "problems": problems, "violations": violations,
@@ -138,18 +188,47 @@ def run_make_it_two(base: str) -> dict:
     return result
 
 
+def report(results: list, name: str, notes: list) -> None:
+    finished = [r for r in results if r["seconds"] is not None]
+    average = lambda key: statistics.mean(r[key] for r in finished) if finished else 0
+    passed = sum(r["success"] for r in results)
+    lines = ["# Eval results", "", f"Written on {time.strftime('%Y-%m-%d %H:%M')}", "", "| Measure | Result |", "|---|---|",
+             f"| Task success | {passed}/{len(results)} ({passed / len(results):.0%}) |",
+             f"| Intents with a constraint violation | {sum(bool(r['violations']) for r in results)} |",
+             f"| Runs stopped by an error | {len(results) - len(finished)} |",
+             f"| Average tool calls per intent | {average('tool_calls'):.1f} |",
+             f"| Average latency per message | {average('seconds'):.1f} s |",
+             f"| Average cost per intent (paid-tier price) | ${average('cost_usd'):.4f} |", "", "## Failures", ""]
+    lines += [f"- {r['id']}: \"{r['text']}\" ({r['city']}): {'; '.join(r['problems'] + r['violations'])}"
+              for r in results if not r["success"]] or ["None."]
+    lines += notes
+    (ROOT / "evals" / f"{name}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (ROOT / "evals" / f"{name}.json").write_text(json.dumps(results, indent=1, ensure_ascii=False), encoding="utf-8")
+    print("\n" + "\n".join(lines[4:12]) + "\n\nSaved to evals/{name}.md".replace("{name}", name))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--limit", type=int, default=40)
     parser.add_argument("--delay", type=float, default=0)
     parser.add_argument("--extra-only", action="store_true")
+    parser.add_argument("--rescore", help="a saved results.json")
     options = parser.parse_args()
     if options.extra_only:
         for reply in run_make_it_two(options.url)["replies"]:
             print("\nGenie:", reply)
         return
     intents = json.loads((ROOT / "data/intents.json").read_text(encoding="utf-8"))[:options.limit]
+
+    if options.rescore:
+        by_id = {intent["id"]: intent for intent in json.loads((ROOT / "data/intents.json").read_text(encoding="utf-8"))}
+        results = json.loads(Path(options.rescore).read_text(encoding="utf-8"))
+        for r in results:  # earlier failures stay failures, the dish check can only add new ones
+            r["problems"] += dish_problems(r["reply"], by_id[r["id"]]["profile"])
+            r["success"] = not r["problems"] and not r["violations"]
+        report(results, "results_before", ["", f"Saved replies from {options.rescore}, scored again with the dish check."])
+        return
 
     results = []
     for intent in intents:
@@ -164,26 +243,11 @@ def main():
               "; ".join(result["problems"] + result["violations"]))
         time.sleep(options.delay)
 
-    finished = [r for r in results if r["seconds"] is not None]
-    average = lambda key: statistics.mean(r[key] for r in finished) if finished else 0
-    passed = sum(r["success"] for r in results)
-    lines = ["# Eval results", "", f"Run on {time.strftime('%Y-%m-%d %H:%M')}", "", "| Measure | Result |", "|---|---|",
-             f"| Task success | {passed}/{len(results)} ({passed / len(results):.0%}) |",
-             f"| Intents with a constraint violation | {sum(bool(r['violations']) for r in results)} |",
-             f"| Runs stopped by an error | {len(results) - len(finished)} |",
-             f"| Average tool calls per intent | {average('tool_calls'):.1f} |",
-             f"| Average latency per message | {average('seconds'):.1f} s |",
-             f"| Average cost per intent (paid-tier price) | ${average('cost_usd'):.4f} |", "", "## Failures", ""]
-    lines += [f"- {r['id']}: \"{r['text']}\" ({r['city']}): {'; '.join(r['problems'] + r['violations'])}"
-              for r in results if not r["success"]] or ["None."]
-
     extra = run_make_it_two(options.url)  # reported on its own, never counted in the numbers above
-    lines += ["", "## Extra multi-turn check (not one of the sample intents)", "",
+    notes = ["", "## Extra multi-turn check (not one of the sample intents)", "",
               f"- \"{extra['turns'][0]}\", then \"{extra['turns'][1]}\": "
               f"{'PASS' if extra['success'] else 'FAIL: ' + '; '.join(extra['problems'])}"]
-    (ROOT / "evals/results.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    (ROOT / "evals/results.json").write_text(json.dumps(results, indent=1, ensure_ascii=False), encoding="utf-8")
-    print("\n" + "\n".join(lines[4:12]) + "\n\nSaved to evals/results.md")
+    report(results, "results", notes)
 
 
 if __name__ == "__main__":
