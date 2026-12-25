@@ -83,11 +83,49 @@ check the resulting cart and orders.
 
 ### Eval results
 
-ADD THE TABLE FROM evals/results.md
+First 25 of the 40 sample intents, run on 25 December 2026 with `gemini-3.8-flash`, falling back to
+`gemini-3.5-flash-lite` when it was overloaded. "Before" and "after" are explained below.
+
+| Measure | Before | After |
+|---|---|---|
+| Task success | 22/25 (88%) | 22/25 (88%) |
+| Intents with a constraint violation | 0 | 0 |
+| Runs stopped by an error | 1 | 0 |
+| Average tool calls per intent | 3.2 | 2.8 |
+| Average latency per message | 16.2 s | 12.1 s |
+| Average cost per intent (paid-tier price) | $0.0110 | $0.0098 |
+
+Averages leave out runs stopped by an error. Each version was run once, and AI answers vary, so small differences may be
+chance. Full results: [original run](evals/results_original.md), [before](evals/results_before.md),
+[after](evals/results.md).
+
+Our own extra check, "something spicy under 300" then "make it two", passed in both runs. It is not counted above.
 
 ### One failure and what changed
 
-ADD YOUR OWN: what failed, why, what you changed, and the numbers before and after.
+**What failed:** Genie offered dishes that do not exist. Asked for prawn curry by a user with a shellfish allergy, it
+offered "fish curry", which no restaurant in that city sells. Asked for egg fried rice by a user with an egg allergy, it
+offered "chicken fried rice", which also does not exist there. Nothing unsafe reached a cart.
+
+**Why we nearly missed it:** the first run scored 24/25 (96%), because the evals checked the cart and orders but not
+whether Genie's suggestions were real. We found it by reading the replies. We then added a check with no AI in it: every
+dish offered must match one at an open restaurant in the user's city that is safe for them. The same saved replies then
+scored 22/25. This check was committed before the fix and not changed afterwards.
+
+**What we changed:** the prompt in `backend/agent.py` now says to search before offering an alternative, to name only
+dishes a tool returned, and to say so when nothing is found.
+
+**What happened:** the score stayed at 22/25, because one thing improved and another got worse.
+
+| Intent | Before | After | Reason |
+|---|---|---|---|
+| 12, egg fried rice | Fail | Pass | Now offers Schezwan Fried Rice, which is real and safe |
+| 3, prawn curry | Fail | Fail | Still offers "fish curry" without searching for it |
+| 16 and 23, jain and gluten free | Pass | Fail | Worse: asks or suggests a dish instead of filling the cart |
+| 24, chinese food with a soy allergy | Fail | Pass | Not due to the fix: the first run timed out, most likely because the laptop slept |
+
+**What we learned:** a prompt is a request, not a guarantee, and tightening one behaviour can loosen another. That is why
+the diet, allergy and confirmation rules are in code and not in the prompt.
 
 ## Assumptions
 
